@@ -1,0 +1,91 @@
+0xForge RTL simulation 說明（Group 01）
+========================================
+
+1. 環境
+----------------------------------------
+Simulator：Synopsys VCS Y-2026.03
+執行位置：在 /RTL/sim 底下執行，測資用相對路徑讀取 ../../SW/TP/，所以 SW 與 RTL 要放在同一層
+執行方式：sh run_sim_xxx.sh（對應的 filelist 為 sim_xxx.f，log 為 sim_xxx.log）
+          run_sim_addsub.sh、run_sim_mul.sh、run_sim_keccak.sh、run_sim_sequencer.sh、run_sim_forge_top.sh
+          需要加 define 時直接接在後面，例如 sh run_sim_mul.sh +define+NOPS=4000000
+
+每個 testbench 都會自動比對答案，最後一行印出 RESULT PASS 或 RESULT FAIL，不需要看波形。
+
+
+2. 各 testbench 需要加入模擬的檔案
+----------------------------------------
+tb_addsub.v           ../hdl/mod_addsub.v
+tb_mul.v              ../hdl/mod_mul.v
+tb_keccak.v           ../hdl/keccak256.v
+tb_sequencer.v        ../hdl/sequencer.v ucode_rom.v reg_file.v mod_mul.v mod_addsub.v
+tb_forge_top.v        ../hdl/ 底下全部 7 個 .v（top module 為 forge_top）
+tb_demo.v             同 tb_forge_top.v
+tb_forge_power.v      同 tb_forge_top.v；gate-level 時改用 netlist 與 cell library
+tb_forge_power_full.v 同上
+
+使用的測資（由 /SW 的 Python 產生，放在 /SW/TP）：
+tb_keccak.v           keccak_vec.hex、keccak_vec_cfg.vh
+tb_sequencer.v        seq_vec.hex
+tb_forge_top.v        top_vec.hex、top_vec_cfg.vh
+tb_addsub.v、tb_mul.v 不讀檔，由 testbench 自己產生輸入，正確答案用 Verilog 的 % 計算
+
+
+3. 每個 testbench 測什麼
+----------------------------------------
+tb_addsub.v：模加與模減
+  4,000 筆，mod p 與 mod n 都測。包含 0、1、m-1、a+b 剛好等於 m、a-b 需要借位等邊界，
+  並隨機拉低 out_ready，確認結果會保持住。
+
+tb_mul.v：模乘
+  預設 3,000 筆，加上 +define+NOPS=4000000 可以跑 400 萬筆。
+  最後一次 fold 用隨機輸入遇到的機率極低，所以另外放入反推出來、一定會觸發它的輸入。
+  coverage 那幾行會印出每一種內部情況觸發的次數，任何一種是 0 就判定 FAIL。
+
+tb_keccak.v：Keccak-256
+  555 筆訊息，包含空字串與 "abc" 的公開標準答案、512 筆只有一個 bit 為 1 的訊息，
+  以及長度在 136-byte block 邊界附近的訊息。
+
+tb_sequencer.v：microcode 與運算單元接在一起
+  100 把私鑰，各算一次公鑰與簽章。testbench 代替 forge_top 依序呼叫每一段 microcode。
+  計算 k x G 的 256 輪中，每一輪都檢查兩個點是否在曲線上，並統計兩顆乘法器各用了幾次。
+  加上 +define+SPLIT 會改跑 ROM 中分開的 PADD 與 PDBL，指令順序不同，用來確認
+  sequencer 對不同的指令順序也能正確等待運算元。
+  加上 +define+NV=4 可以只跑前 4 把。
+
+tb_forge_top.v：整顆晶片，只使用晶片的 I/O
+  (a) 18 個 status 測試：未定義的 command、沒有私鑰、私鑰或 nonce 超出範圍、CLEAR_KEY 等。
+  (b) 1,018 把私鑰，依序執行 LOAD_KEY、GET_PUBKEY、GET_ADDR、SIGN，與正確答案逐 bit 比對。
+      交易長度 0 到 320 bytes。加上 +define+NV=18 可以只跑指定的 18 把。
+  (c) 執行時間：私鑰與 nonce 不同時，cycle 數必須相同，否則 FAIL。
+  (d) 私鑰外洩：任何輸出 word 與私鑰的 word 相同就 FAIL。
+  輸入會隨機中斷、out_ready 會隨機拉低，用來測 valid / ready handshake。
+
+tb_demo.v：實際簽一筆 Sepolia 測試網的交易
+  讀取 SW/demo_host.py 產生的 demo_in.hex，把晶片的簽章寫到 demo_out.hex。
+  demo_host.py 與 tb_demo.v 都在執行時的資料夾讀寫檔案，所以全部在 /RTL/sim 底下執行：
+    python3 ../../SW/demo_host.py newkey       產生測試用的私鑰
+    python3 ../../SW/demo_host.py prepare      組出交易，產生 demo_in.hex
+    sh run_sim_demo.sh                         晶片簽章，產生 demo_out.hex
+    python3 ../../SW/demo_host.py send         檢查簽章並組成完整的交易，加上 --broadcast 才會送出
+  prepare 與 send --broadcast 需要網路。沒有網路時用 prepare --offline，可以測到檢查簽章為止。
+
+tb_forge_power.v：power 用，只 dump 計算 k x G 時連續兩個 bit（778 cycles）的波形
+tb_forge_power_full.v：power 用，dump 一次完整的 SIGN
+
+
+4. 正常結果
+----------------------------------------
+從收下最後一個輸入到第一個輸出的 cycle 數：
+  GET_PUBKEY  118,012
+  GET_ADDR    118,047
+  SIGN        145,042（一般）
+              145,044（沒有交易資料）
+              145,066（交易長度為 136 bytes 的倍數）
+SIGN 有三種數字是正常的，差別只來自公開的交易長度，與私鑰、nonce 無關。
+
+
+5. 已知的訊息
+----------------------------------------
+編譯時 linker 會出現 rmar_nd.o 缺少 .note.GNU-stack section 的 warning。這個檔案是 VCS 附的，
+不是我們的設計。simv 仍會正常產生，不影響模擬結果。
+模擬開始時 VCS 會印出 ASLR 的 info 訊息並重新執行 simv，這是正常的。
