@@ -1,0 +1,37 @@
+# Demo output, demo_key.txt holds a private key
+demo_key.txt
+demo_in.hex
+demo_out.hex
+demo_signed.txt
+demo_tx.json
+
+# Python
+__pycache__/
+*.pyc
+
+# Simulation
+simv
+simv.daidir/
+csrc/
+ucli.key
+vc_hdrs.h
+*.log
+*.vvp
+*.vcd
+*.vpd
+*.fsdb
+novas*
+verdiLog/
+
+# Netlist and technology files
+*.sdf
+*.spef
+*.gds
+*.lib
+*.db
+*.lef
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
